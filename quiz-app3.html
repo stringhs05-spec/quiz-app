@@ -702,7 +702,7 @@ function ndClearPending(){
 /* ── パスキー（論文の推敲などの報酬）─────────────────────────
    ここに置くのは照合用のハッシュ値だけ。1本で未使用の報酬が1回分増える。
    使用済みは端末に記録し、同じキーは1回しか使えない。           */
-const APP_BUILD='2026-12-25 c';
+const APP_BUILD='2026-12-26 a';
 // 保存済みの古い画面を使わず、公開中のHTMLを取り直してから開き直す
 async function appRefresh(){
   try{
@@ -5157,7 +5157,7 @@ function QuizApp(){
     setKarutaCards(cards);
   };
   const playDeck=(dk,introMode=false,randomMode=false)=>{
-    if(introMode&&dk.questions.some(q=>q.type==="fill"))focusPreviewKeyboard();
+    if(dk.questions.some(q=>q.type==="fill"))focusPreviewKeyboard();
     const freshSRS=loadSRS();
     // introMode=true のときはデッキ全問を自動入力対象にする（SRSデータの有無に関わらず）
     // introMode=false のときは自動入力なし
@@ -5179,6 +5179,7 @@ function QuizApp(){
     const qStats=gSt?.questionStats||{};
     const cards=buildReviewDeck(decks,freshSRS,15,qStats,reviewMixNewNext());
     if(cards.length===0)return;
+    if(cards.some(q=>q.type==="fill"))focusPreviewKeyboard();
     advanceReviewRound();
     setSRS(freshSRS);setQS(cards);setIsToday(true);
     setRankUp(null);setXpInfo(null);clearGame();setSavedGame(null);
@@ -5191,6 +5192,7 @@ function QuizApp(){
     const freshSRS=loadSRS();
     const cards=buildNewDeck(decks,freshSRS,options.count||NEW_PRACTICE_DEFAULT_COUNT,options);
     if(cards.length===0)return;
+    if(cards.some(q=>q.type==="fill"))focusPreviewKeyboard();
     setSRS(freshSRS);setQS(cards);setIsToday(true);
     setRankUp(null);setXpInfo(null);clearGame();setSavedGame(null);
     try{getCtx().resume().catch(()=>{});}catch(_){}
@@ -5205,6 +5207,7 @@ function QuizApp(){
     const allQs=folderDecks.flatMap(dk=>dk.questions);
     if(allQs.length===0)return;
     const picked=shuffle([...allQs]).slice(0,15);
+    if(picked.some(q=>q.type==="fill"))focusPreviewKeyboard();
     const freshSRS=loadSRS();
     setSRS(freshSRS);setQS(picked);setIsToday(false);
     setRankUp(null);setXpInfo(null);clearGame();setSavedGame(null);
@@ -5226,6 +5229,7 @@ function QuizApp(){
     const picked=shuffle([...missed])
       .sort((a,b)=>wrongOf(b)-wrongOf(a))
       .slice(0,15);
+    if(picked.some(q=>q.type==="fill"))focusPreviewKeyboard();
     const freshSRS=loadSRS();
     setSRS(freshSRS);setQS(picked);setIsToday(false);
     setRankUp(null);setXpInfo(null);clearGame();setSavedGame(null);
@@ -5288,6 +5292,7 @@ function QuizApp(){
     SFX.start();
     const reviewCount=hardWrong.length+lapsed.length+noLapses.length;
     // 今日のデッキでは新カードも通常モードで出題（自動入力なし）
+    if(combined.some(q=>q.type==="fill"))focusPreviewKeyboard();
     dispatch({type:"START",QS:combined,pendingStart:reviewCount||combined.length,newCardIds:[]});
   };
 
@@ -5428,16 +5433,16 @@ function QuizApp(){
     return()=>window.removeEventListener("keydown",handler);
   },[phase,isFB,feedback]);
   function advanceQuestion(){
-    if(isNew)focusPreviewKeyboard();
+    if(isNew||QS.some(x=>x.type==="fill"))focusPreviewKeyboard();
     dispatch({type:"NEXT",QS});
   }
   // Close the preview keyboard on leaving the quiz screens.
   useEffect(()=>{
-    if(phase!=="question"&&phase!=="feedback"){
+    if((phase!=="question"&&phase!=="feedback")||(phase==="question"&&q&&q.type!=="fill"&&!isNew)){
       const el=document.getElementById("preview-keyboard-input");
       if(el&&document.activeElement===el)el.blur();
     }
-  },[phase]);
+  },[phase,questionKey]);
   // 穴埋め問題中、どの空欄にもフォーカスしていない時にEnterで1つ目にフォーカス
   useEffect(()=>{
     if(phase!=="question"||isFB||isNew||q?.type!=="fill")return;
@@ -5472,6 +5477,7 @@ function QuizApp(){
     dispatch({type:"SUBMIT",correct:idx===dq.ans,blankResults:null,QS});
   };
   const doStart=()=>{
+    if(QS.some(q=>q.type==="fill"))focusPreviewKeyboard();
     try{getCtx().resume().catch(()=>{});}catch(_){}
     SFX.start();Hap.impact("Medium");setRankUp(null);setXpInfo(null);
     clearGame();setSavedGame(null);
@@ -5481,7 +5487,7 @@ function QuizApp(){
   };
   const doResume=()=>{
     if(!savedGame)return;
-    if(savedGame.state.newCardIds?.length)focusPreviewKeyboard();
+    if(savedGame.QS?.some(q=>q.type==="fill"))focusPreviewKeyboard();
     try{getCtx().resume().catch(()=>{});}catch(_){}
     SFX.start();setRankUp(null);setXpInfo(null);
     // prev系refをセーブデータの現在値に合わせる（useEffectの誤発火防止）
