@@ -716,7 +716,7 @@ function ndClearPending(){
 /* ── パスキー（論文の推敲などの報酬）─────────────────────────
    ここに置くのは照合用のハッシュ値だけ。1本で未使用の報酬が1回分増える。
    使用済みは端末に記録し、同じキーは1回しか使えない。           */
-const APP_BUILD='2026-12-29 a';
+const APP_BUILD='2026-12-29 b';
 // 保存済みの古い画面を使わず、公開中のHTMLを取り直してから開き直す
 async function appRefresh(){
   try{
@@ -5009,27 +5009,20 @@ function QuizApp(){
       setGSt(prevGSt=>{
         if(!prevGSt) return prevGSt;
         const prevQS=prevGSt.questionStats||{};
-        const prev=prevQS[qId]||{sessions:0,firstTry:0,retryOk:0,wrong:0};
-        // wrongCountは今回の不正解数のみ（前回分と重複しないよう差分で計算）
-        const savedWrong=prev._savedWrong||0;
-        const newWrong=Math.max(0,wc-savedWrong);
-        const isFirstTry=isCorrect&&wc===0&&prev.sessions===prev._savedSessions;
-        const isRetryOk=isCorrect&&wc>0&&prev.sessions===prev._savedSessions;
+        const{_savedWrong,_savedSessions,...prev}=prevQS[qId]||{sessions:0,firstTry:0,retryOk:0,wrong:0};
+        // この処理は解答1回につき1度だけ通る。正解なら1セッション、不正解なら誤答1回を足す。
         const newQS={
           ...prevQS,
           [qId]:{
+            ...prev,
             sessions: prev.sessions+(isCorrect?1:0),
-            firstTry: prev.firstTry+(isFirstTry?1:0),
-            retryOk:  prev.retryOk+(isRetryOk?1:0),
-            wrong:    prev.wrong+newWrong,
-            _savedWrong: wc,
-            _savedSessions: prev.sessions+(isCorrect?1:0),
+            firstTry: prev.firstTry+(isCorrect&&wc===0?1:0),
+            retryOk:  prev.retryOk+(isCorrect&&wc>0?1:0),
+            wrong:    prev.wrong+(isCorrect?0:1),
           }
         };
         const newSt={...prevGSt,questionStats:newQS};
         if(s.quickOne&&isCorrect){
-          const{_savedWrong,_savedSessions,...rest}=newQS[qId];
-          newSt.questionStats={...newQS,[qId]:rest};
           newSt.totalXP=prevGSt.totalXP+calcXP({score,ftc:firstTryCorrectCount,combo:0,perfect:false});
         }
         saveSt(newSt);
@@ -5596,26 +5589,7 @@ function QuizApp(){
   const doPause=()=>{
     // 中断時：それまでの回答をSRS・成績に即時保存
     if(gSt){
-      // 問題別成績を更新
-      const prevQS=gSt.questionStats||{};
-      const newQStat={...prevQS};
-      QS.forEach(q=>{
-        const wasAnswered=answeredCorrectly.includes(q.id);
-        const wc=wrongCounts[q.id]||0;
-        if(!wasAnswered&&wc===0)return; // 未回答は除外
-        const prev=prevQS[q.id]||{sessions:0,firstTry:0,retryOk:0,wrong:0};
-        const isFirstTry=wasAnswered&&wc===0;
-        const isRetryOk=wasAnswered&&wc>0;
-        newQStat[q.id]={
-          sessions: prev.sessions+(wasAnswered?1:0),
-          firstTry: prev.firstTry+(isFirstTry?1:0),
-          retryOk:  prev.retryOk+(isRetryOk?1:0),
-          wrong:    prev.wrong+wc,
-        };
-      });
-      const newSt={...gSt,questionStats:newQStat};
-      setGSt(newSt);saveSt(newSt);
-
+      // 問題別成績は解答のたびに保存済みなので、ここでは足さない
       // SRS更新
       let newSRS={...srs};
       QS.forEach(q=>{
