@@ -170,7 +170,7 @@ const T_JA={
   exportedDeck:n=>`「${n}」をエクスポートしました`,
   addedDeck:(n,c)=>`「${n}」を追加しました（${c}問）`,
   errPrefix:"エラー：",
-  hintBtn:"💡 ヒント",nextBtn:"次へ →",
+  hintBtn:"💡 ヒント",nextBtn:"次へ →",quickNextBtn:"もう一問 →",quickHomeBtn:"🏠 ホームへ",
   previewLabel:"初回確認",previewSub:"次回から本番です",
   correctLabel:"正解！",firstTryBonus:pts=>`+${pts}pt`,
   retryCorrect:"再挑戦正解（加点なし）",combo:n=>`🔥${n}コンボ！`,
@@ -308,7 +308,7 @@ const T_EN={
   exportedDeck:n=>`Exported "${n}"`,
   addedDeck:(n,c)=>`Added "${n}" (${c} questions)`,
   errPrefix:"Error: ",
-  hintBtn:"💡 Hint",nextBtn:"Next →",
+  hintBtn:"💡 Hint",nextBtn:"Next →",quickNextBtn:"One more →",quickHomeBtn:"🏠 Home",
   previewLabel:"Preview",previewSub:"Next time is for real",
   correctLabel:"Correct!",firstTryBonus:pts=>`+${pts}pt`,
   retryCorrect:"Right on retry (no points)",combo:n=>`🔥${n} combo!`,
@@ -423,6 +423,20 @@ function loadGame(){
   catch{return null;}
 }
 function clearGame(){try{localStorage.removeItem(GK);}catch{}}
+// ── 開いたらすぐクイズ（端末ごとの設定。初期値はオフ）──────────────
+const OPEN_QUIZ_KEY="econ_open_quiz_v1",OPEN_QUIZ_TRY_KEY="econ_open_quiz_try";
+const OPEN_QUIZ_RETURN_MS=5*60*1000; // 裏に回ってからこの時間が過ぎて戻ったら、次の一問を出す
+function openQuizOn(){try{return localStorage.getItem(OPEN_QUIZ_KEY)==="1";}catch{return false;}}
+function setOpenQuiz(on){try{on?localStorage.setItem(OPEN_QUIZ_KEY,"1"):localStorage.removeItem(OPEN_QUIZ_KEY);}catch{}}
+// タップなしで始めると音が止まったまま溜まるので、最初の操作で作り直してから鳴らす。
+function unlockAudioOnFirstGesture(){
+  const evs=["touchend","mousedown","keydown"];
+  const h=()=>{
+    if(_actx&&_actx.state!=="running")resetAudioContext();
+    setTimeout(()=>{if(!_actx||_actx.state==="running")evs.forEach(e=>window.removeEventListener(e,h,true));},300);
+  };
+  evs.forEach(e=>window.addEventListener(e,h,true));
+}
 
 
 // ── デッキストレージ（IndexedDB版）────────────────────────────
@@ -702,7 +716,7 @@ function ndClearPending(){
 /* ── パスキー（論文の推敲などの報酬）─────────────────────────
    ここに置くのは照合用のハッシュ値だけ。1本で未使用の報酬が1回分増える。
    使用済みは端末に記録し、同じキーは1回しか使えない。           */
-const APP_BUILD='2026-12-26 a';
+const APP_BUILD='2026-12-29 a';
 // 保存済みの古い画面を使わず、公開中のHTMLを取り直してから開き直す
 async function appRefresh(){
   try{
@@ -2325,7 +2339,7 @@ function reducer(s,a){
   switch(a.type){
     case"START":case"RESTART":{
       const q=a.QS[0];
-      const base={...makeInit(a.QS),previewMode:!!a.previewMode,oneShotReview:!!a.oneShotReview,
+      const base={...makeInit(a.QS),previewMode:!!a.previewMode,oneShotReview:!!a.oneShotReview,quickOne:!!a.quickOne,
         reviewSessionId:(a.oneShotReview||a.rewardNewIds===null)?`${Date.now()}-${Math.random()}`:null};
       // newCardIds: SRSデータなしのカードID群（自動入力対象）
       const nids=a.newCardIds||[];
@@ -2350,7 +2364,8 @@ function reducer(s,a){
                timeLeft:qTimer(q),questionKey:1};
       }
       return{...base,phase:"question",newCardIds:nids,rewardNewIds:rids,inputs:emptyInputs(q),
-             shuffled:q.type==="mc"?shuffleMC(q):null,timeLeft:qTimer(q),questionKey:1};
+             ...(a.quickOne&&s.quickOne?{bgmThemeId:s.bgmThemeId}:{}),
+             shuffled:q.type==="mc"?shuffleMC(q):null,timeLeft:qTimer(q),questionKey:a.quickOne?(s.questionKey||0)+1:1};
     }
     case"TICK":
       if(s.phase!=="question")return s;
@@ -5012,6 +5027,11 @@ function QuizApp(){
           }
         };
         const newSt={...prevGSt,questionStats:newQS};
+        if(s.quickOne&&isCorrect){
+          const{_savedWrong,_savedSessions,...rest}=newQS[qId];
+          newSt.questionStats={...newQS,[qId]:rest};
+          newSt.totalXP=prevGSt.totalXP+calcXP({score,ftc:firstTryCorrectCount,combo:0,perfect:false});
+        }
         saveSt(newSt);
         return newSt;
       });
@@ -5187,6 +5207,82 @@ function QuizApp(){
     SFX.start();
     dispatch({type:"START",QS:cards,pendingStart:cards.length,newCardIds:[],oneShotReview:true});
   };
+  // 一問だけ：復習の時期が来た問題から1問。なければ新しい問題から1問。
+  const playQuickOne=(auto=false)=>{
+    const freshSRS=loadSRS();
+    let cards=buildReviewDeck(decks,freshSRS,15,gSt?.questionStats||{},false).slice(0,1);
+    const review=cards.length>0;
+    if(!review)cards=buildNewDeck(decks,freshSRS,1,loadNewPractice());
+    if(cards.length===0)return false;
+    if(!auto&&cards[0].type==="fill")focusPreviewKeyboard();
+    setSRS(freshSRS);setQS(cards);setIsToday(true);
+    setRankUp(null);setXpInfo(null);clearGame();setSavedGame(null);
+    dispatch({type:"START",QS:cards,newCardIds:[],quickOne:true,
+      ...(review?{oneShotReview:true}:{rewardNewIds:null})});
+    return true;
+  };
+  // 開いたとき：中断した続きがあればそこから、なければ次の一問。
+  const quickTapRef=useRef(false);
+  const openIntoQuiz=()=>{
+    try{
+      // 前回この入口で画面を出せなかったときは、ホームのままにする
+      if(localStorage.getItem(OPEN_QUIZ_TRY_KEY)){localStorage.removeItem(OPEN_QUIZ_TRY_KEY);return;}
+      localStorage.setItem(OPEN_QUIZ_TRY_KEY,"1");
+      const saved=savedGame;
+      const canResume=!!(saved?.state?.queue?.length&&saved.QS?.[saved.state.queue[0]]);
+      if(canResume)doResume();
+      else if(!playQuickOne(true)){localStorage.removeItem(OPEN_QUIZ_TRY_KEY);return;}
+      quickTapRef.current=true;
+      unlockAudioOnFirstGesture();
+    }catch(_){try{localStorage.removeItem(OPEN_QUIZ_TRY_KEY);}catch{}}
+  };
+  const openedRef=useRef(false);
+  React.useLayoutEffect(()=>{
+    if(!dbReady||openedRef.current)return;
+    openedRef.current=true;
+    if(openQuizOn())openIntoQuiz();
+  },[dbReady]);
+  useEffect(()=>{
+    if(phase==="question"){try{localStorage.removeItem(OPEN_QUIZ_TRY_KEY);}catch{}}
+  },[phase]);
+  const returnRef=useRef(null);
+  returnRef.current=()=>{
+    if(!openQuizOn()||!dbReady)return;
+    if(phase==="start"){
+      if(showNdSettings||showDeckMgr||showStats||showIO||showQManage||cramCards||karutaCards||karutaDeck
+        ||document.querySelector("dialog[open]"))return;
+      openIntoQuiz();
+    }else if(s.quickOne&&phase==="feedback"&&feedback?.correct&&queue.length===0){
+      if(playQuickOne(true)){quickTapRef.current=true;unlockAudioOnFirstGesture();}
+    }
+  };
+  useEffect(()=>{
+    let hiddenAt=0;
+    const h=()=>{
+      if(document.hidden){hiddenAt=Date.now();return;}
+      if(hiddenAt&&Date.now()-hiddenAt>=OPEN_QUIZ_RETURN_MS)returnRef.current?.();
+      hiddenAt=0;
+    };
+    document.addEventListener("visibilitychange",h);
+    return()=>document.removeEventListener("visibilitychange",h);
+  },[]);
+  // iPhoneは画面へのタップがないとキーボードを出せない。最初のタップで入力欄を選び直す。
+  const quickTap=e=>{
+    if(!quickTapRef.current)return;
+    quickTapRef.current=false;
+    if(e.target.closest("button,textarea,input,a,select")||phase!=="question"||q?.type!=="fill")return;
+    // タップで入力欄の選択が外れるので、直前に選ばれていた空欄へ戻す
+    const el=refs.current.find(r=>r&&r===quickFocusRef.current&&r.isConnected&&!r.disabled);
+    if(el){el.blur();el.focus({preventScroll:true});}
+    else focusPreviewKeyboard();
+  };
+  const quickFocusRef=useRef(null);
+  useEffect(()=>{
+    const h=e=>{quickFocusRef.current=e.target;};
+    document.addEventListener("focusin",h);
+    return()=>document.removeEventListener("focusin",h);
+  },[]);
+  const quickDone=!!s.quickOne&&phase==="feedback"&&!!feedback?.correct&&queue.length===0;
   // 新問挑戦
   const playNew=(options=loadNewPractice())=>{
     const freshSRS=loadSRS();
@@ -5433,6 +5529,7 @@ function QuizApp(){
     return()=>window.removeEventListener("keydown",handler);
   },[phase,isFB,feedback]);
   function advanceQuestion(){
+    if(quickDone){if(!playQuickOne())goLobby();return;}
     if(isNew||QS.some(x=>x.type==="fill"))focusPreviewKeyboard();
     dispatch({type:"NEXT",QS});
   }
@@ -5720,7 +5817,7 @@ function QuizApp(){
   /* ── 問題画面 ─────────────────────────────────────────────── */
   return(
     <LangCtx.Provider value={lang}>
-    <div style={S.root}>
+    <div style={S.root} onClick={openQuizOn()?quickTap:undefined}>
       {/* 新カードフェーズ開始通知 */}
       {newPhaseStart&&(
         <div style={{position:"fixed",top:"30%",left:0,right:0,
@@ -5789,11 +5886,11 @@ function QuizApp(){
               title={soundOn?"音声オフ":"音声オン（AudioContextリセット）"}>
               {soundOn?"🔊":"🔇"}
             </button>
-            <button onClick={doPause}
+            <button onClick={s.quickOne&&(quickDone||wrongCount===0)?goLobby:doPause}
               style={{background:"none",border:"1px solid #2a2a44",borderRadius:7,
                 padding:DK?"4px 12px":"3px 9px",fontSize:DK?13:10,color:"#666",
                 cursor:"pointer",fontFamily:"inherit"}}>
-              ⏸ 中断
+              {s.quickOne?T.quickHomeBtn:"⏸ 中断"}
             </button>
           </div>
         </div>
@@ -5913,8 +6010,11 @@ function QuizApp(){
                 borderRadius:9,padding:"8px 20px",fontSize:DK?14:12,color:"#aaa",
                 cursor:"pointer",fontFamily:"inherit",width:"100%",
                 opacity:feedbackReadyKey===questionKey?1:0,transition:"opacity 0.4s ease"}}>
-              {T.nextBtn}
+              {quickDone?T.quickNextBtn:T.nextBtn}
             </button>
+            {quickDone&&<button onClick={goLobby}
+              style={{marginTop:8,background:"none",border:"1px solid #2a2a44",borderRadius:9,padding:"8px 20px",
+                fontSize:DK?14:12,color:"#888",cursor:"pointer",fontFamily:"inherit",width:"100%"}}>{T.quickHomeBtn}</button>}
           </div>
         )}
         {isFB&&!isNew&&!feedback?.correct&&(
@@ -6034,6 +6134,7 @@ function RewardOverlay({rewardStatus,rewardSecs,fmtSecs,onClose}){
 function NdSettingsModal({onClose,onSave,initKey,initId,pending,onPending,claimReward}){
   const[k,setK]=useState(initKey||'');
   const[p,setP]=useState(initId||'');
+  const[openQuiz,setOpenQuizState]=useState(openQuizOn);
   const[device,setDevice]=useState(localStorage.getItem('nd_reward_device')||'quest');
   const total=parseInt(localStorage.getItem('nd_total_correct')||'0');
   const next=ndRemaining();
@@ -6097,6 +6198,14 @@ function NdSettingsModal({onClose,onSave,initKey,initId,pending,onPending,claimR
             )}
           </>
         )}
+        {/* ── 開いたときの画面 ── */}
+        <button type="button" role="switch" aria-checked={openQuiz} onClick={()=>{setOpenQuiz(!openQuiz);setOpenQuizState(!openQuiz);}}
+          style={{width:'100%',marginBottom:16,display:'flex',alignItems:'center',justifyContent:'space-between',gap:12,textAlign:'left',
+            background:openQuiz?'rgba(201,168,76,0.12)':'#0d0d1a',border:`1px solid ${openQuiz?'#c9a84c':'#2a2a42'}`,borderRadius:10,padding:'12px',cursor:'pointer',fontFamily:'inherit'}}>
+          <span><span style={{display:'block',fontSize:14,fontWeight:700,color:openQuiz?'#c9a84c':'#aaa'}}>開いたらすぐクイズを始める</span>
+            <span style={{display:'block',fontSize:11,color:'#777',marginTop:3,lineHeight:1.5}}>次に開いたときから、ホームを通らずに一問ずつ出します（この端末だけ）</span></span>
+          <span style={{flexShrink:0,fontSize:13,fontWeight:800,color:openQuiz?'#c9a84c':'#666'}}>{openQuiz?'オン':'オフ'}</span>
+        </button>
         {/* ── パスキー ── */}
         <div style={{marginBottom:16}}>
           <div style={{fontSize:12,color:'#888',marginBottom:6}}>🔑 パスキー（1本で報酬1回分）</div>
